@@ -15,6 +15,13 @@
     "ufc fight night 297|2027-01-23": "Reviewed 2026-11-07: not yet in the Sherdog archive. The Wikipedia article cites an unannounced event reported by Sports Illustrated, so defer inclusion pending confirmation. This exact title/date exception does not exclude a later primary-source entry. Sources: https://en.wikipedia.org/wiki/UFC_Fight_Night_297 ; https://www.si.com/fannation/mma/news/ufc-reportedly-targeting-another-january-2027-event-with-major-first-fight-news"
   },
   "sourceExceptions": {},
+  "deferredUpcoming": {
+    "sd-115650": {
+      "title": "UFC Fight Night 301 - March 6",
+      "date": "2027-03-06",
+      "reason": "Reviewed 2026-12-04: Sherdog lists Fight Night 301; the independent table lists an unlinked Fight Night 300 on the same date. Defer this exact placeholder while it is upcoming and unmatched. Sources: https://www.sherdog.com/events/UFC-Fight-Night-301-March-6-115650 ; https://en.wikipedia.org/wiki/List_of_UFC_events"
+    }
+  },
   "additions": [{
     "id":"ref-2027-01-16", "title":"UFC Fight Night 296", "date":"2027-01-16", "series":"fight-night",
     "source":"https://en.wikipedia.org/wiki/UFC_Fight_Night_296", "status":"upcoming", "participants":[], "images":[],

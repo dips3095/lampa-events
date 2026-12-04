@@ -160,7 +160,8 @@ def parse_reference(html):
     return events
 
 
-def reconcile(events, reference, reviews):
+def reconcile(events, reference, reviews, today=None):
+    today = today or datetime.now(timezone.utc).date().isoformat()
     included = [e for e in events if e['series'] not in ('excluded', 'unknown')]
     used = set()
     unmatched = []
@@ -191,9 +192,25 @@ def reconcile(events, reference, reviews):
                 cancelled_ids.append(matches[0]['id'])
         elif norm(ref['title']) + '|' + ref['date'] not in reviews.get('referenceExceptions', {}):
             unmatched.append(ref)
-    source_only = [e for e in included if e['id'] not in used and e['id'] not in reviews.get('sourceExceptions', {})]
+    deferred = []
+    source_only = []
+    for e in included:
+        if e['id'] in used:
+            continue
+        review = reviews.get('deferredUpcoming', {}).get(e['id'])
+        if (review and e['date'] > today and e['date'] == review['date']
+                and norm(e['title']) == norm(review['title'])):
+            deferred.append({**e, 'reason': review['reason']})
+        elif e['id'] not in reviews.get('sourceExceptions', {}):
+            source_only.append(e)
     return {'referenceCount': len(reference), 'matchedCount': len(used), 'cancelledIds': cancelled_ids, 'referencePages': reference_pages,
-            'unmatchedReference': unmatched, 'unmatchedSource': source_only}
+            'unmatchedReference': unmatched, 'unmatchedSource': source_only, 'deferredUpcoming': deferred}
+
+
+def select_public_rows(rows, audit):
+    deferred_ids = {e['id'] for e in audit['deferredUpcoming']}
+    return sorted((e for e in rows if e['series'] != 'excluded' and e['id'] not in deferred_ids),
+                  key=lambda e: e['date'], reverse=True)
 
 
 def validate(catalog, previous=None):
@@ -296,7 +313,8 @@ def main():
     rows = list(events.values())
     unknown = [e for e in rows if e['series'] == 'unknown']
     reference = [e for e in parse_reference(fetch.get(REFERENCE, 3600)) if e['date'] >= START_DATE]
-    audit = reconcile(rows, reference, reviews)
+    today = datetime.now(timezone.utc).date()
+    audit = reconcile(rows, reference, reviews, today.isoformat())
     for event in rows:
         if event['id'] in audit['cancelledIds']:
             event['status'] = 'cancelled'
@@ -313,13 +331,12 @@ def main():
             for entry in entries:
                 print(f'{category}: ' + json.dumps(entry, ensure_ascii=False), flush=True)
         raise ValueError('Archive reconciliation requires review; see .cache/audit.json')
-    today = datetime.now(timezone.utc).date()
     previous = json.loads(Path(args.previous).read_text(encoding='utf8')) if args.previous and Path(args.previous).exists() else None
     result = []
     additions = [e for e in reviews.get('additions', []) if e['date'] >= START_DATE]
     state_path = Path(args.state)
     detail_state = json.loads(state_path.read_text(encoding='utf8')) if state_path.exists() else {}
-    selected = sorted((e for e in rows if e['series'] != 'excluded'), key=lambda e: e['date'], reverse=True)
+    selected = select_public_rows(rows, audit)
     for i, e in enumerate(selected):
         recent = e['date'] >= (today - timedelta(days=30)).isoformat()
         # Leave room for scheduler jitter: an early run must not defer refresh another day.

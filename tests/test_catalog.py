@@ -3,7 +3,7 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from catalog import START_YEAR, classify, parse_archive, parse_detail, scoped_page, reconcile, norm, validate, event_status
+from catalog import START_YEAR, classify, parse_archive, parse_detail, scoped_page, reconcile, select_public_rows, norm, validate, event_status
 from artwork import matching
 
 
@@ -78,6 +78,31 @@ class CatalogTests(unittest.TestCase):
         report = reconcile(rows, refs, reviews)
         self.assertEqual(report['matchedCount'], 1)
         self.assertFalse(report['unmatchedSource'])
+
+    def test_reviewed_primary_placeholder_is_deferred_only_while_unmatched_and_upcoming(self):
+        row = dict(id='sd-115650', title='UFC Fight Night 301 - March 6',
+                   date='2027-03-06', series='fight-night')
+        other = dict(id='sd-other', title='UFC Fight Night 302', date='2027-03-20',
+                     series='fight-night')
+        reviews = {'deferredUpcoming': {row['id']: {
+            'title': row['title'], 'date': row['date'], 'reason': 'Unconfirmed placeholder',
+        }}}
+        report = reconcile([row, other], [], reviews, '2026-12-04')
+        self.assertEqual(report['deferredUpcoming'], [{**row, 'reason': 'Unconfirmed placeholder'}])
+        self.assertEqual(report['unmatchedSource'], [other])
+        self.assertEqual(select_public_rows([row, other], report), [other])
+
+        matched = reconcile([row], [{'title': row['title'], 'date': row['date']}],
+                            reviews, '2026-12-04')
+        self.assertFalse(matched['deferredUpcoming'])
+        self.assertEqual(select_public_rows([row], matched), [row])
+
+        for changed, today in (({**row, 'title': 'UFC Fight Night 301 - Alpha vs Beta'}, '2026-12-04'),
+                               ({**row, 'date': '2027-03-07'}, '2026-12-04'),
+                               (row, '2027-03-06')):
+            report = reconcile([changed], [], reviews, today)
+            self.assertFalse(report['deferredUpcoming'])
+            self.assertEqual(report['unmatchedSource'], [changed])
 
     def test_missing_year_or_removed_event_blocks_publication(self):
         from datetime import datetime, timezone
