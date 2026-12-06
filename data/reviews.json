@@ -12,6 +12,7 @@
     "ufc on espn ngannou vs rozenstruik|2020-03-28": "Canceled block in independent event table, never held on this date.",
     "ufc fight night woodley vs edwards|2020-03-21": "Canceled block in independent event table, never held on this date.",
     "ufc fight night 296|2027-01-16": "Upcoming event present in independent table but absent in primary archive; explicit addition below.",
+    "ufc fight night 300|2027-02-27": "Reviewed 2026-12-06: UFC confirms February 27 at Meta APEX separately from March 6. The linked reference entry is not yet in the Sherdog archive; the exact-date supplement below contains no speculative bouts.",
     "ufc fight night 297|2027-01-23": "Reviewed 2026-11-07: not yet in the Sherdog archive. The Wikipedia article cites an unannounced event reported by Sports Illustrated, so defer inclusion pending confirmation. This exact title/date exception does not exclude a later primary-source entry. Sources: https://en.wikipedia.org/wiki/UFC_Fight_Night_297 ; https://www.si.com/fannation/mma/news/ufc-reportedly-targeting-another-january-2027-event-with-major-first-fight-news"
   },
   "sourceExceptions": {},
@@ -26,5 +27,9 @@
     "id":"ref-2027-01-16", "title":"UFC Fight Night 296", "date":"2027-01-16", "series":"fight-night",
     "source":"https://en.wikipedia.org/wiki/UFC_Fight_Night_296", "status":"upcoming", "participants":[], "images":[],
     "sources":["https://en.wikipedia.org/wiki/UFC_Fight_Night_296","https://en.wikipedia.org/wiki/List_of_UFC_events"]
+  }, {
+    "id":"ref-2027-02-27", "title":"UFC Fight Night 300", "date":"2027-02-27", "series":"fight-night",
+    "source":"https://jp.ufc.com/event/ufc-fight-night-february-27-2027", "status":"upcoming", "participants":[], "images":[],
+    "sources":["https://jp.ufc.com/event/ufc-fight-night-february-27-2027","https://en.wikipedia.org/wiki/UFC_Fight_Night_300"]
   }]
 }

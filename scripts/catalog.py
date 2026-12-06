@@ -213,6 +213,18 @@ def select_public_rows(rows, audit):
                   key=lambda e: e['date'], reverse=True)
 
 
+def merge_supplements(result, additions):
+    for addition in additions:
+        matches = [e for e in result if e['date'] == addition['date'] and e['series'] == addition['series']]
+        if len(matches) == 1:
+            # Keep the public ID stable when a reviewed supplement reaches the primary source.
+            matches[0]['id'] = addition['id']
+        elif not matches:
+            result.append(addition)
+        else:
+            raise ValueError('Ambiguous supplementary event identity')
+
+
 def validate(catalog, previous=None):
     if catalog.get('schemaVersion') not in (1, 2) or not isinstance(catalog.get('events'), list):
         raise ValueError('Unsupported catalog schema')
@@ -356,15 +368,7 @@ def main():
         result.append(value)
         if i % 20 == 0:
             print(f'Details {i + 1}/{len(selected)}', flush=True)
-    for addition in additions:
-        matches = [e for e in result if e['date'] == addition['date'] and e['series'] == addition['series']]
-        if len(matches) == 1:
-            # Keep the public ID stable when a reviewed supplement reaches the primary source.
-            matches[0]['id'] = addition['id']
-        elif not matches:
-            result.append(addition)
-        else:
-            raise ValueError('Ambiguous supplementary event identity')
+    merge_supplements(result, additions)
     result.sort(key=lambda e: (e['date'], e['id']), reverse=True)
     catalog = {'schemaVersion': 1, 'startYear': START_YEAR, 'updatedAt': datetime.now(timezone.utc).isoformat(),
                'events': result, 'featured': [e['id'] for e in result if number(e['title']) in FEATURED],

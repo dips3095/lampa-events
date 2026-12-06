@@ -1,9 +1,10 @@
 import copy
+import json
 import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from catalog import START_YEAR, classify, parse_archive, parse_detail, scoped_page, reconcile, select_public_rows, norm, validate, event_status
+from catalog import START_YEAR, classify, parse_archive, parse_detail, scoped_page, reconcile, select_public_rows, merge_supplements, norm, validate, event_status
 from artwork import matching
 
 
@@ -103,6 +104,36 @@ class CatalogTests(unittest.TestCase):
             report = reconcile([changed], [], reviews, today)
             self.assertFalse(report['deferredUpcoming'])
             self.assertEqual(report['unmatchedSource'], [changed])
+
+    def test_february_2027_supplement_does_not_absorb_march(self):
+        reviews = json.loads((Path(__file__).resolve().parents[1] / 'data/reviews.json').read_text())
+        addition = next(row for row in reviews['additions'] if row['id'] == 'ref-2027-02-27')
+        reference = {'title': 'UFC Fight Night 300', 'date': '2027-02-27'}
+        march = {'id': 'sd-115650', 'title': 'UFC Fight Night 301 - March 6',
+                 'date': '2027-03-06', 'series': 'fight-night'}
+        unrelated = {'title': 'UFC Fight Night 302', 'date': '2027-03-20'}
+        today = '2026-12-06'
+        report = reconcile([march], [reference, unrelated], reviews, today)
+        self.assertEqual(report['unmatchedReference'], [unrelated])
+        self.assertFalse(report['unmatchedSource'])
+        self.assertEqual([row['id'] for row in report['deferredUpcoming']], [march['id']])
+        result = select_public_rows([march], report)
+        merge_supplements(result, [addition])
+        self.assertEqual(result, [addition])
+        self.assertEqual(addition['date'], reference['date'])
+        self.assertFalse(addition['participants'])
+
+        february = {**reference, 'id': 'sd-february', 'series': 'fight-night',
+                    'source': 'https://www.sherdog.com/events/february'}
+        rows = [march, february]
+        report = reconcile(rows, [reference, {'title': march['title'], 'date': march['date']}], reviews, today)
+        self.assertEqual(report['matchedCount'], 2)
+        self.assertFalse(report['unmatchedReference'])
+        self.assertFalse(report['unmatchedSource'])
+        result = select_public_rows(rows, report)
+        merge_supplements(result, [addition])
+        self.assertEqual([row['id'] for row in result], [march['id'], addition['id']])
+        self.assertEqual(result[1]['source'], february['source'])
 
     def test_missing_year_or_removed_event_blocks_publication(self):
         from datetime import datetime, timezone
