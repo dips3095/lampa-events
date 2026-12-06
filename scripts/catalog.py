@@ -20,6 +20,8 @@ REFERENCE = 'https://en.wikipedia.org/wiki/List_of_UFC_events'
 START_YEAR = 2010
 START_DATE = f'{START_YEAR}-01-01'
 FEATURED = [116, 139, 189, 205, 217, 236, 261, 300]
+HOLD_AFTER_DAYS = 30
+MAX_HELD_ROWS = 2
 
 
 def scoped_page(rows, next_url):
@@ -171,6 +173,11 @@ def reconcile(events, reference, reviews, today=None):
         candidates = [e for e in included if abs((datetime.fromisoformat(e['date']) - datetime.fromisoformat(ref['date'])).days) <= 1]
         n = number(ref['title'])
         matches = [e for e in candidates if number(e['title']) == n] if n else [e for e in candidates if number(e['title']) is None]
+        # "UFC Fight Night 300" and "UFC Fight Night 301" are not
+        # interchangeable merely because their dates are within a day.
+        ref_serial = listing_identity(ref)[1]
+        if ref_serial and ref_serial[0] == 'ufc fight night':
+            matches = [e for e in matches if listing_identity(e)[1] in (None, ref_serial)]
         if len(matches) > 1:
             if 'ultimate fighter' in ref['title'].lower():
                 matches = [e for e in matches if e['series'] == 'finale']
@@ -207,8 +214,58 @@ def reconcile(events, reference, reviews, today=None):
             'unmatchedReference': unmatched, 'unmatchedSource': source_only, 'deferredUpcoming': deferred}
 
 
+def listing_identity(row):
+    """Recognize common name and numbered identity variants without date-only matching."""
+    title = norm(row['title'])
+    serial = re.match(r'^(ufc(?: fight night| on espn| on abc| on fox| on fx| on fuel tv)?) (\d+)\b', title)
+    return title, serial.groups() if serial else None
+
+
+def hold_new_future_conflicts(audit, rows, reference, previous, reviews, today):
+    """Permit a small number of new, clearly isolated Fight Night listings to wait for review."""
+    audit['heldNewUpcoming'] = []
+    unmatched = [(side, row) for side in ('unmatchedReference', 'unmatchedSource') for row in audit[side]]
+    if not unmatched or len(unmatched) > MAX_HELD_ROWS or not previous:
+        return
+    try:
+        # A first build or untrusted baseline must use the normal strict gate.
+        if previous.get('startYear') != START_YEAR or previous.get('coverage') != validate(previous):
+            return
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return
+    cutoff = (today + timedelta(days=HOLD_AFTER_DAYS)).isoformat()
+    published_or_reviewed = previous['events'] + reviews.get('additions', [])
+
+    def related(row, other, *, compare_date):
+        if row.get('id') and row['id'] == other.get('id'):
+            return True
+        if row.get('source') and row['source'] in [other.get('source'), *other.get('sources', [])]:
+            return True
+        title, serial = listing_identity(row)
+        other_title, other_serial = listing_identity(other)
+        if title == other_title or (serial and serial == other_serial):
+            return True
+        return compare_date and abs((datetime.fromisoformat(row['date']) -
+                                     datetime.fromisoformat(other['date'])).days) <= 1
+
+    for side, row in unmatched:
+        if (row['date'] <= cutoff or classify(row['title']) != 'fight-night' or
+                row.get('cancelled') or row.get('status') in ('cancelled', 'completed')):
+            continue
+        if any(related(row, other, compare_date=True) for other in published_or_reviewed):
+            continue
+        # If either feed has a competing row on/near the date, or another row
+        # carries the same identity, this may be a reschedule or an ambiguous join.
+        if any(other is not row and related(row, other, compare_date=True)
+               for other in [*rows, *reference]):
+            continue
+        audit[side].remove(row)
+        audit['heldNewUpcoming'].append({**row, 'side': side, 'reason': 'New distant listing absent from the other source'})
+
+
 def select_public_rows(rows, audit):
     deferred_ids = {e['id'] for e in audit['deferredUpcoming']}
+    deferred_ids.update(e['id'] for e in audit.get('heldNewUpcoming', []) if e['side'] == 'unmatchedSource')
     return sorted((e for e in rows if e['series'] != 'excluded' and e['id'] not in deferred_ids),
                   key=lambda e: e['date'], reverse=True)
 
@@ -326,7 +383,9 @@ def main():
     unknown = [e for e in rows if e['series'] == 'unknown']
     reference = [e for e in parse_reference(fetch.get(REFERENCE, 3600)) if e['date'] >= START_DATE]
     today = datetime.now(timezone.utc).date()
+    previous = json.loads(Path(args.previous).read_text(encoding='utf8')) if args.previous and Path(args.previous).exists() else None
     audit = reconcile(rows, reference, reviews, today.isoformat())
+    hold_new_future_conflicts(audit, rows, reference, previous, reviews, today)
     for event in rows:
         if event['id'] in audit['cancelledIds']:
             event['status'] = 'cancelled'
@@ -334,6 +393,9 @@ def main():
                  counts=dict(Counter(e['series'] for e in rows)))
     write_json(Path('.cache/audit.json'), audit)
     print(json.dumps({k: len(v) if isinstance(v, list) or k == 'referencePages' else v for k, v in audit.items()}), flush=True)
+    for row in audit['heldNewUpcoming']:
+        print('::warning title=Upcoming listing held for review::' +
+              json.dumps(row, ensure_ascii=False).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'), flush=True)
     if args.audit_only:
         return
     if unknown or audit['unmatchedReference'] or audit['unmatchedSource']:
@@ -343,7 +405,6 @@ def main():
             for entry in entries:
                 print(f'{category}: ' + json.dumps(entry, ensure_ascii=False), flush=True)
         raise ValueError('Archive reconciliation requires review; see .cache/audit.json')
-    previous = json.loads(Path(args.previous).read_text(encoding='utf8')) if args.previous and Path(args.previous).exists() else None
     result = []
     additions = [e for e in reviews.get('additions', []) if e['date'] >= START_DATE]
     state_path = Path(args.state)

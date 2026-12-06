@@ -124,3 +124,7 @@ jobs:
             await require('./scripts/deploy_pages.cjs')({
               github, core, context, artifactId: process.env.PAGES_ARTIFACT_ID
             });
+      - name: Verify the public catalog
+        env:
+          PAGES_URL: ${{ steps.deployment.outputs.page_url }}
+        run: python scripts/verify_pages.py "$PAGES_URL" _site/data/catalog.json

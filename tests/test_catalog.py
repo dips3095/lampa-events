@@ -1,10 +1,16 @@
 import copy
+from contextlib import redirect_stdout
+from datetime import date, datetime, timedelta, timezone
+import io
+import os
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from catalog import START_YEAR, classify, parse_archive, parse_detail, scoped_page, reconcile, select_public_rows, merge_supplements, norm, validate, event_status
+from catalog import START_YEAR, classify, parse_archive, parse_detail, scoped_page, reconcile, select_public_rows, merge_supplements, hold_new_future_conflicts, main, norm, validate, event_status
 from artwork import matching
 
 
@@ -134,6 +140,102 @@ class CatalogTests(unittest.TestCase):
         merge_supplements(result, [addition])
         self.assertEqual([row['id'] for row in result], [march['id'], addition['id']])
         self.assertEqual(result[1]['source'], february['source'])
+
+    def _healthy_baseline(self):
+        today = datetime.now(timezone.utc).date()
+        events = [dict(id=f'archive-{year}', title=f'UFC Archive {year}', date=f'{year}-01-01',
+                       series='numbered', status='cancelled', participants=[], images=[],
+                       source=f'https://www.sherdog.com/events/archive-{year}')
+                  for year in range(START_YEAR, today.year + 1)]
+        previous = dict(schemaVersion=1, startYear=START_YEAR, events=events)
+        previous['coverage'] = validate(previous)
+        return previous
+
+    def test_holds_both_real_kinds_of_distant_conflict_without_adding_unconfirmed_rows(self):
+        today = date(2026, 12, 6)
+        previous = self._healthy_baseline()
+        march = dict(id='sd-115650', title='UFC Fight Night 301 - March 6',
+                     date='2027-03-06', series='fight-night')
+        february = dict(title='UFC Fight Night 300', date='2027-02-27')
+        report = reconcile([march], [february], {}, today.isoformat())
+        hold_new_future_conflicts(report, [march], [february], previous, {}, today)
+        self.assertFalse(report['unmatchedSource'])
+        self.assertFalse(report['unmatchedReference'])
+        self.assertEqual([(r['date'], r['side']) for r in report['heldNewUpcoming']],
+                         [('2027-02-27', 'unmatchedReference'), ('2027-03-06', 'unmatchedSource')])
+        self.assertEqual(select_public_rows([march], report), [])
+
+    def test_near_cancellations_published_reschedules_ambiguous_dates_and_drift_stay_strict(self):
+        today = date(2026, 12, 6)
+        previous = self._healthy_baseline()
+        reference = dict(title='UFC Fight Night 300', date='2027-02-27',
+                         source='https://en.wikipedia.org/wiki/UFC_Fight_Night_300')
+        published = dict(id='original', title='UFC Fight Night 300 - Old venue', date='2027-03-20',
+                         status='upcoming', participants=[], images=[], series='fight-night',
+                         source='https://www.sherdog.com/events/original')
+        with_previous_event = {**previous, 'events': previous['events'] + [published]}
+        with_previous_event['coverage'] = validate(with_previous_event)
+        competing = dict(id='other', title='UFC Fight Night 301', date='2027-02-28', series='fight-night')
+        for baseline, rows, refs in (
+            (None, [], [reference]),
+            ({**previous, 'coverage': {}}, [], [reference]),
+            (previous, [], [{**reference, 'date': (today + timedelta(days=30)).isoformat()}]),
+            (previous, [], [{**reference, 'cancelled': True}]),
+            (previous, [], [{**reference, 'title': 'UFC 339'}]),
+            (with_previous_event, [], [reference]),
+            (previous, [competing], [reference]),
+            (previous, [], [reference, {**reference, 'title': 'UFC Fight Night 301',
+                 'date': '2027-03-06', 'source': 'https://en.wikipedia.org/wiki/UFC_Fight_Night_301'},
+                 {**reference, 'title': 'UFC Fight Night 302', 'date': '2027-03-20',
+                  'source': 'https://en.wikipedia.org/wiki/UFC_Fight_Night_302'}]),
+        ):
+            with self.subTest(baseline_valid=bool(baseline), rows=rows, refs=refs):
+                report = reconcile(rows, refs, {}, today.isoformat())
+                hold_new_future_conflicts(report, rows, refs, baseline, {}, today)
+                self.assertFalse(report['heldNewUpcoming'])
+                self.assertTrue(report['unmatchedReference'])
+
+    def test_rebuild_updates_current_card_while_holding_unrelated_future_listing(self):
+        today = datetime.now(timezone.utc).date()
+        previous = self._healthy_baseline()
+        current = dict(id='sd-current', title='UFC Fight Night 299 - Alpha vs Beta', date=today.isoformat(),
+                       status='upcoming', participants=['Alpha', 'Beta'], images=[], series='fight-night',
+                       source='https://www.sherdog.com/events/current')
+        future = dict(id='sd-future', title='UFC Fight Night 301 - Future',
+                      date=(today + timedelta(days=75)).isoformat(), series='fight-night',
+                      source='https://www.sherdog.com/events/future')
+        previous['events'].append(current)
+        previous['coverage'] = validate(previous)
+        rows = [*previous['events'], future]
+        refs = [{'title': row['title'], 'date': row['date'], 'cancelled': row['status']=='cancelled'}
+                for row in previous['events']]
+        # Give each archived test event an unambiguous numbered match.
+        for n, (row, ref) in enumerate(zip(previous['events'][:-1], refs), start=1):
+            row['title'] = ref['title'] = f'UFC {n} - Archive'
+        fresh = {**current, 'participants': ['Alpha', 'Gamma']}
+        def detail(_, row, __):
+            return {**(fresh if row['id'] == current['id'] else row), 'sources': [row['source']]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'data').mkdir()
+            (root/'data/reviews.json').write_text('{}')
+            (root/'previous.json').write_text(json.dumps(previous))
+            start = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with patch('catalog.ROOT', root), patch('catalog.Fetcher') as fetcher, \
+                     patch('catalog.parse_archive', return_value=(rows, None)), \
+                     patch('catalog.parse_reference', return_value=refs), patch('catalog.parse_detail', side_effect=detail), \
+                     patch.object(sys, 'argv', ['catalog', '--previous', 'previous.json']), redirect_stdout(io.StringIO()):
+                    fetcher.return_value.fetched_at = 0
+                    main()
+                output = json.loads((root/'_site/data/catalog.json').read_text())
+                audit = json.loads((root/'.cache/audit.json').read_text())
+            finally:
+                os.chdir(start)
+        self.assertEqual({row['id'] for row in output['events']}, {row['id'] for row in previous['events']})
+        self.assertEqual(next(row for row in output['events'] if row['id'] == current['id'])['participants'], ['Alpha','Gamma'])
+        self.assertEqual([row['id'] for row in audit['heldNewUpcoming']], [future['id']])
 
     def test_missing_year_or_removed_event_blocks_publication(self):
         from datetime import datetime, timezone
