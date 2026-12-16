@@ -117,7 +117,7 @@ class CatalogTests(unittest.TestCase):
         reference = {'title': 'UFC Fight Night 300', 'date': '2027-02-27'}
         march = {'id': 'sd-115650', 'title': 'UFC Fight Night 301 - March 6',
                  'date': '2027-03-06', 'series': 'fight-night'}
-        unrelated = {'title': 'UFC Fight Night 302', 'date': '2027-03-20'}
+        unrelated = {'title': 'UFC Fight Night 302', 'date': '2027-03-21'}
         today = '2026-12-06'
         report = reconcile([march], [reference, unrelated], reviews, today)
         self.assertEqual(report['unmatchedReference'], [unrelated])
@@ -140,6 +140,43 @@ class CatalogTests(unittest.TestCase):
         merge_supplements(result, [addition])
         self.assertEqual([row['id'] for row in result], [march['id'], addition['id']])
         self.assertEqual(result[1]['source'], february['source'])
+
+    def test_reassigned_reference_page_does_not_conflate_london_and_nagoya(self):
+        reviews = json.loads((Path(__file__).resolve().parents[1] / 'data/reviews.json').read_text())
+        london = {'title': 'UFC Fight Night 302', 'date': '2027-03-20', 'cancelled': False,
+                  'source': 'https://en.wikipedia.org/wiki/UFC_Fight_Night_302'}
+        nagoya_ref = {**london, 'title': 'UFC Fight Night 303', 'date': '2027-03-28',
+                      'source': 'https://en.wikipedia.org/wiki/UFC_Fight_Night_303'}
+        nagoya = {'id': 'sd-115759', 'title': 'UFC Fight Night - March 28', 'date': '2027-03-28',
+                  'series': 'fight-night', 'source': 'https://www.sherdog.com/events/nagoya'}
+        addition = next(row for row in reviews['additions'] if row['id'] == 'ref-2027-03-20')
+        today = date(2026, 12, 16)
+
+        # Before review, the reference URL previously cited for Nagoya prevents automatic holding.
+        previous = self._healthy_baseline()
+        previous['events'].append(dict(nagoya, status='upcoming', participants=[], images=[],
+                                       sources=[nagoya['source'], london['source']]))
+        previous['coverage'] = validate(previous)
+        unreviewed = {**reviews, 'additions': [], 'referenceExceptions': {}}
+        report = reconcile([nagoya], [london, nagoya_ref], unreviewed, today.isoformat())
+        hold_new_future_conflicts(report, [nagoya], [london, nagoya_ref], previous, unreviewed, today)
+        self.assertEqual(report['unmatchedReference'], [london])
+        self.assertFalse(report['heldNewUpcoming'])
+
+        for london_in_primary in (False, True):
+            rows = [dict(nagoya)]
+            if london_in_primary:
+                rows.append(dict(london, id='sd-london', series='fight-night'))
+            report = reconcile(rows, [london, nagoya_ref], reviews, today.isoformat())
+            self.assertFalse(report['unmatchedReference'])
+            self.assertFalse(report['unmatchedSource'])
+            self.assertEqual(report['referencePages'][nagoya['id']], nagoya_ref['source'])
+            result = select_public_rows(rows, report)
+            merge_supplements(result, [addition])
+            self.assertEqual({row['id']: row['date'] for row in result},
+                             {nagoya['id']: nagoya['date'], addition['id']: london['date']})
+            self.assertEqual(len(result), 2)
+        self.assertFalse(addition['participants'])
 
     def _healthy_baseline(self):
         today = datetime.now(timezone.utc).date()
